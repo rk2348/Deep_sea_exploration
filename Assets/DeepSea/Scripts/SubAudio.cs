@@ -12,14 +12,16 @@ namespace DeepSea
 
         const int Rate = 44100;
 
-        AudioSource engine, ambience, scanTone, oneShot;
-        AudioClip pingClip, discoverClip, impactClip, warnClip, clickClip;
+        AudioSource engine, ambience, scanTone, alarm, oneShot;
+        float alarmVolume;
+        AudioClip pingClip, discoverClip, impactClip, warnClip, clickClip, sharkRushClip, crunchClip;
 
         void Awake()
         {
             engine = CreateSource("Engine", MakeEngine(), true, 0f);
             ambience = CreateSource("Ambience", MakeAmbience(), true, 0.35f);
             scanTone = CreateSource("ScanTone", MakeTone(620f, 1f, true), true, 0f);
+            alarm = CreateSource("Alarm", MakeAlarm(), true, 0f);
             oneShot = CreateSource("OneShot", null, false, 1f);
 
             pingClip = MakePing();
@@ -27,10 +29,13 @@ namespace DeepSea
             impactClip = MakeImpact();
             warnClip = MakeWarning();
             clickClip = MakeTone(1400f, 0.04f, false);
+            sharkRushClip = MakeSharkRush();
+            crunchClip = MakeCrunch();
 
             engine.Play();
             ambience.Play();
             scanTone.Play();
+            alarm.Play();
         }
 
         AudioSource CreateSource(string name, AudioClip clip, bool loop, float volume)
@@ -53,6 +58,7 @@ namespace DeepSea
             engine.pitch = Mathf.Lerp(engine.pitch, 0.8f + throttle * 0.35f + speed * 0.03f, Time.deltaTime * 2f);
             float depth = sub != null ? sub.Depth : 0f;
             ambience.pitch = Mathf.Lerp(1f, 0.7f, Mathf.Clamp01(depth / 250f));
+            alarm.volume = Mathf.MoveTowards(alarm.volume, alarmVolume, Time.deltaTime * 1.5f);
         }
 
         public void SetScanTone(bool active, float progress)
@@ -66,6 +72,16 @@ namespace DeepSea
         public void PlayImpact(float strength) => oneShot.PlayOneShot(impactClip, Mathf.Lerp(0.25f, 1f, strength));
         public void PlayWarning() => oneShot.PlayOneShot(warnClip, 0.45f);
         public void PlayClick() => oneShot.PlayOneShot(clickClip, 0.4f);
+        /// <summary>巨大ザメ接近中の警報を鳴らす / 止める (なめらかにフェードする)。</summary>
+        public void SetAlarm(bool on) => alarmVolume = on ? 0.3f : 0f;
+
+        public void PlaySharkRush() => oneShot.PlayOneShot(sharkRushClip, 0.9f);
+
+        public void PlaySharkBite()
+        {
+            oneShot.PlayOneShot(impactClip, 1f);
+            oneShot.PlayOneShot(crunchClip, 0.8f);
+        }
 
         // ---- 合成 ----
 
@@ -191,6 +207,69 @@ namespace DeepSea
                 d[i] = on ? 0.35f * Mathf.Sign(Mathf.Sin(2f * Mathf.PI * 880f * t)) * 0.5f : 0f;
             }
             return Create("Warning", d);
+        }
+
+        static AudioClip MakeSharkRush()
+        {
+            // 迫ってくる水流のうねり: 低い唸り + 次第に大きくなる濁ったノイズ
+            float seconds = 3.2f;
+            int n = (int)(Rate * seconds);
+            var d = new float[n];
+            var rng = new System.Random(4);
+            float lp1 = 0f, lp2 = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = (float)i / Rate;
+                float rise = Mathf.Pow(Mathf.Clamp01(t / (seconds - 0.4f)), 2f);
+                float env = rise * Mathf.Clamp01((seconds - t) / 0.4f);
+                lp1 += ((float)rng.NextDouble() * 2f - 1f - lp1) * 0.03f;
+                lp2 += (lp1 - lp2) * 0.05f;
+                float growl = Mathf.Sin(2f * Mathf.PI * (32f + 18f * rise) * t) * (0.7f + 0.3f * Mathf.Sin(2f * Mathf.PI * 7f * t));
+                d[i] = env * (lp2 * 9f + 0.45f * growl);
+            }
+            return Create("SharkRush", d);
+        }
+
+        static AudioClip MakeAlarm()
+        {
+            // 1 秒ループ: 「ウーッ、ウーッ」と上がる二連の警報音
+            int n = Rate;
+            var d = new float[n];
+            float phase = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float t = (float)i / Rate;
+                float local = Mathf.Repeat(t, 0.5f);
+                bool on = local < 0.38f;
+                float freq = Mathf.Lerp(520f, 820f, local / 0.38f);
+                phase += 2f * Mathf.PI * freq / Rate;
+                float env = on ? Mathf.Clamp01(local / 0.02f) * Mathf.Clamp01((0.38f - local) / 0.03f) : 0f;
+                d[i] = 0.4f * env * (Mathf.Sin(phase) + 0.3f * Mathf.Sin(phase * 3f) + 0.15f * Mathf.Sin(phase * 5f));
+            }
+            return Create("Alarm", d);
+        }
+
+        static AudioClip MakeCrunch()
+        {
+            // 船体がきしむ「バキッ、ギギッ」という音
+            int n = (int)(Rate * 0.7f);
+            var d = new float[n];
+            var rng = new System.Random(5);
+            float[] hits = { 0f, 0.09f, 0.16f, 0.3f };
+            for (int i = 0; i < n; i++)
+            {
+                float t = (float)i / Rate;
+                float s = 0f;
+                foreach (float h in hits)
+                {
+                    float th = t - h;
+                    if (th >= 0f) s += Mathf.Exp(-th * 40f);
+                }
+                float noise = (float)rng.NextDouble() * 2f - 1f;
+                float creak = Mathf.Sin(2f * Mathf.PI * (180f - 90f * t) * t) * Mathf.Exp(-t * 3f) * 0.35f;
+                d[i] = 0.55f * noise * Mathf.Min(1f, s) + creak;
+            }
+            return Create("Crunch", d);
         }
 
         /// <summary>ループの継ぎ目を目立たなくするため、末尾を先頭にクロスフェードして切り詰める。</summary>

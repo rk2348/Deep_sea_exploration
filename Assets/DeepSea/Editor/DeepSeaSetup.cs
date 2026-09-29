@@ -24,6 +24,10 @@ namespace DeepSea.EditorTools
         const string Pack = "Assets/Distant Lands/Thalassophobia - Low Poly Oceans";
         const string PrefabRoot = Pack + "/Contents/Prefabs";
         const string ScenePath = Root + "/Scenes/DeepSea.unity";
+        const string SharkTestScenePath = Root + "/Scenes/SharkAttackTest.unity";
+        const string GiantSharkPrefab = "Assets/Animal pack deluxe/Prefabs/Great_white_shark_prefab.prefab";
+        const string GiantSharkMaterial = "Assets/Animal pack deluxe/Materials/great_white_shark_mat.mat";
+        const float GiantSharkLength = 16f;
 
         // 地形: 800m 四方、y = -330 〜 -10
         const float TerrainSize = 800f;
@@ -155,6 +159,26 @@ namespace DeepSea.EditorTools
             {
                 if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
             }
+            GenerateScene(ScenePath, sharkTest: false);
+        }
+
+        /// <summary>
+        /// 巨大ザメの襲撃を確認するためのテストシーン。本編と同じ海で、タイトルを飛ばしてすぐ探査が始まり、
+        /// 数秒でサメが襲ってきて以後も短い間隔で繰り返す。ビルド設定には登録しない。
+        /// バッチモード: -executeMethod DeepSea.EditorTools.DeepSeaSetup.BuildSharkTestScene
+        /// </summary>
+        [MenuItem("Deep Sea/3. サメ襲撃テストシーンを生成", priority = 22)]
+        public static void BuildSharkTestScene()
+        {
+            if (!EditorApplication.isPlaying && !Application.isBatchMode)
+            {
+                if (!EditorSceneManager.SaveCurrentModifiedScenesIfUserWantsTo()) return;
+            }
+            GenerateScene(SharkTestScenePath, sharkTest: true);
+        }
+
+        static void GenerateScene(string scenePath, bool sharkTest)
+        {
 
             EnsureFolder(Root + "/Scenes");
             EnsureFolder(Root + "/Materials");
@@ -205,11 +229,24 @@ namespace DeepSea.EditorTools
             sub.GetComponent<Scanner>().game = game;
             sub.GetComponent<Sonar>().game = game;
             sub.GetComponent<CockpitHUD>().game = game;
+            var shark = CreateGiantShark(game, cam.transform);
 
-            EditorSceneManager.SaveScene(scene, ScenePath);
-            EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(ScenePath, true) };
+            if (sharkTest)
+            {
+                game.skipIntro = true;
+                if (shark != null)
+                {
+                    shark.firstAttackDelay = 3f;
+                    shark.attackInterval = new Vector2(8f, 12f);
+                    shark.minDepth = 0f;
+                }
+            }
+
+            EditorSceneManager.SaveScene(scene, scenePath);
+            if (!sharkTest)
+                EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(scenePath, true) };
             AssetDatabase.SaveAssets();
-            Debug.Log("[DeepSea] Scene generated: " + ScenePath);
+            Debug.Log("[DeepSea] Scene generated: " + scenePath);
         }
 
         // ------------------------------------------------------------------ lighting & ocean
@@ -814,6 +851,109 @@ namespace DeepSea.EditorTools
                 l.intensity = 2.5f;
                 jelly.glow = l;
             }
+        }
+
+        /// <summary>正面から襲ってくる巨大ザメ (普段は非表示で、SharkAttack が出現させる)。</summary>
+        static SharkAttack CreateGiantShark(GameManager game, Transform viewer)
+        {
+            var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(GiantSharkPrefab);
+            if (prefab == null)
+            {
+                Debug.LogWarning("[DeepSea] Prefab not found: " + GiantSharkPrefab);
+                return null;
+            }
+
+            var root = new GameObject("Giant Shark");
+            root.transform.position = game.sub.transform.position + new Vector3(0f, 0f, 80f);
+            var model = Place(prefab, root.transform, root.transform.position, 0f, GiantSharkLength, ground: false);
+            AlignForward(model, root.transform, "Bone012", "Bone021");
+
+            var animator = model.GetComponent<Animator>();
+            animator.applyRootMotion = false;
+            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            var urpMat = ConvertToUrpLit(AssetDatabase.LoadAssetAtPath<Material>(GiantSharkMaterial), "Giant Shark");
+            foreach (var smr in model.GetComponentsInChildren<SkinnedMeshRenderer>())
+            {
+                // 目の前まで迫るので、骨の動きで境界がずれてもカリングで消えないようにする
+                smr.updateWhenOffscreen = true;
+                if (urpMat != null) smr.sharedMaterial = urpMat;
+            }
+
+            var glow = new GameObject("Glow").AddComponent<Light>();
+            glow.transform.SetParent(root.transform, false);
+            glow.transform.localPosition = new Vector3(0f, 3f, GiantSharkLength * 0.35f);
+            glow.type = LightType.Point;
+            glow.color = new Color(0.55f, 0.75f, 0.85f);
+            glow.range = 16f;
+            glow.intensity = 1.5f;
+
+            var attack = root.AddComponent<SharkAttack>();
+            attack.game = game;
+            attack.sub = game.sub;
+            attack.viewer = viewer;
+            attack.animator = animator;
+            attack.glow = glow;
+            attack.bodyLength = GiantSharkLength;
+            return attack;
+        }
+
+        /// <summary>
+        /// ビルトイン Standard シェーダーのマテリアル (URP ではピンク表示になる) を元に、
+        /// 同じテクスチャを使う URP/Lit マテリアルを DeepSea/Materials に作る。元のアセットは変更しない。
+        /// </summary>
+        static Material ConvertToUrpLit(Material source, string name)
+        {
+            if (source == null)
+            {
+                Debug.LogWarning("[DeepSea] Material not found: " + name);
+                return null;
+            }
+            string path = $"{Root}/Materials/{name}.mat";
+            var shader = Shader.Find("Universal Render Pipeline/Lit");
+            var m = AssetDatabase.LoadAssetAtPath<Material>(path);
+            if (m == null)
+            {
+                m = new Material(shader);
+                AssetDatabase.CreateAsset(m, path);
+            }
+            else m.shader = shader;
+
+            m.SetTexture("_BaseMap", source.GetTexture("_MainTex"));
+            m.SetColor("_BaseColor", source.GetColor("_Color"));
+            m.SetFloat("_Metallic", source.GetFloat("_Metallic"));
+            m.SetFloat("_Smoothness", source.GetFloat("_Glossiness"));
+
+            var normal = source.GetTexture("_BumpMap");
+            m.SetTexture("_BumpMap", normal);
+            m.SetFloat("_BumpScale", source.GetFloat("_BumpScale"));
+            if (normal != null) m.EnableKeyword("_NORMALMAP"); else m.DisableKeyword("_NORMALMAP");
+
+            var occlusion = source.GetTexture("_OcclusionMap");
+            m.SetTexture("_OcclusionMap", occlusion);
+            m.SetFloat("_OcclusionStrength", source.GetFloat("_OcclusionStrength"));
+            if (occlusion != null) m.EnableKeyword("_OCCLUSIONMAP"); else m.DisableKeyword("_OCCLUSIONMAP");
+
+            EditorUtility.SetDirty(m);
+            return m;
+        }
+
+        /// <summary>頭と尾の骨の位置からモデルの向きを求め、頭が root の +Z を向くよう水平に回して中心をそろえる。</summary>
+        static void AlignForward(GameObject model, Transform root, string headBone, string tailBone)
+        {
+            var bones = model.GetComponentsInChildren<Transform>();
+            var head = bones.FirstOrDefault(b => b.name == headBone);
+            var tail = bones.FirstOrDefault(b => b.name == tailBone);
+            if (head == null || tail == null)
+            {
+                Debug.LogWarning($"[DeepSea] {model.name}: 骨 {headBone}/{tailBone} が見つからないため向きを補正できません");
+                return;
+            }
+            Vector3 forward = head.position - tail.position;
+            forward.y = 0f;
+            if (forward.sqrMagnitude < 1e-6f) return;
+            float yaw = Vector3.SignedAngle(forward, root.forward, Vector3.up);
+            model.transform.rotation = Quaternion.AngleAxis(yaw, Vector3.up) * model.transform.rotation;
+            if (TryGetBounds(model, out Bounds b)) model.transform.position += root.position - b.center;
         }
 
         static GameObject CreateLeviathan(Transform parent, Mats mats, Vector3 center)

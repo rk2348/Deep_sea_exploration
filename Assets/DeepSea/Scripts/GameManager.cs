@@ -18,6 +18,7 @@ namespace DeepSea
         public ScoreKeeper scores;
         public float baseRadius = 30f;
         [Tooltip("結果画面からタイトルへ自動で戻るまでの秒数 (展示用)")] public float resultReturnTime = 60f;
+        [Tooltip("タイトルを飛ばしてすぐ探査を始める (テスト用)")] public bool skipIntro;
 
         [Header("酸素")]
         [Tooltip("満タンから尽きるまでの秒数 (浅い場所)")] public float oxygenDuration = 540f;
@@ -46,6 +47,9 @@ namespace DeepSea
         float endTime;
         float warnTimer;
         bool lightHintShown;
+        string hullFailReason = DefaultHullFailReason;
+
+        const string DefaultHullFailReason = "船体が水圧に耐えきれなかった…";
 
         void Awake()
         {
@@ -59,6 +63,7 @@ namespace DeepSea
             TotalTargets = ScanTarget.All.Count;
             sub.Collided += OnCollided;
             sub.controlsEnabled = false;
+            if (skipIntro) Begin();
         }
 
         public void ShowMessage(string text)
@@ -141,7 +146,7 @@ namespace DeepSea
             }
 
             if (Oxygen <= 0f) Lose("酸素が尽きた…");
-            else if (Hull <= 0f) Lose("船体が水圧に耐えきれなかった…");
+            else if (Hull <= 0f) Lose(hullFailReason);
         }
 
         void OnCollided(float impactSpeed)
@@ -150,7 +155,18 @@ namespace DeepSea
             sfx.PlayImpact(Mathf.Clamp01(impactSpeed / 6f));
             if (impactSpeed <= safeImpactSpeed) return;
             Hull = Mathf.Max(0f, Hull - (impactSpeed - safeImpactSpeed) * damagePerSpeed);
+            hullFailReason = DefaultHullFailReason;
             ShowMessage($"衝突！ 船体耐久 {Hull * 100f:0}%");
+        }
+
+        /// <summary>巨大ザメに噛みつかれた。</summary>
+        public void SharkBite(float damage)
+        {
+            if (!Playing) return;
+            Hull = Mathf.Max(0f, Hull - damage);
+            hullFailReason = "巨大ザメに船体を食い破られた…";
+            sfx.PlaySharkBite();
+            ShowMessage($"巨大ザメに噛みつかれた！ 船体耐久 {Hull * 100f:0}%");
         }
 
         public void Discover(ScanTarget target)

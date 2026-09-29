@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -13,6 +14,7 @@ namespace DeepSea
         public SubmarineController sub;
         public Scanner scanner;
         public Sonar sonar;
+        [Tooltip("巨大ザメ (未設定ならシーンから探す)")] public SharkAttack shark;
         [Tooltip("計器パネルの位置 (ダッシュボード上)")] public Transform dashboardAnchor;
         [Tooltip("メッセージ・スキャン表示の位置 (正面やや下)")] public Transform messageAnchor;
         [Tooltip("案内パネルの位置 (正面)")] public Transform viewAnchor;
@@ -20,6 +22,8 @@ namespace DeepSea
         static readonly Color Cyan = new Color(0.45f, 0.95f, 1f);
         static readonly Color Warn = new Color(1f, 0.35f, 0.25f);
         static readonly Color PanelBack = new Color(0.01f, 0.05f, 0.08f, 0.85f);
+        static readonly Color Alarm = new Color(1f, 0.12f, 0.08f);
+        static readonly Color Amber = new Color(1f, 0.62f, 0.15f);
 
         Text depthText, speedText, headingText, oxygenText, hullText, foundText, statusText, sonarText;
         Text messageText, scanText;
@@ -29,10 +33,22 @@ namespace DeepSea
         GameObject viewPanel, rankingPanel;
         Text viewTitle, viewBody, rankingText, rankingFooter;
 
+        // 巨大ザメ警告
+        GameObject alertCanvas, edgeCanvas;
+        RectTransform alertPanel, alertFill;
+        CanvasGroup alertGroup, edgeGroup;
+        Image alertBack, alertFillImage;
+        Image[] edgeGlows, stripes;
+        Text alertTitle, alertSub, alertDistance, alertSpeed, alertHint;
+        Light alertLight;
+        float alertShow, pulsePhase, shakeTime;
+        SharkAttack.AlertLevel lastAlert;
+
         void Start()
         {
             BuildDashboard();
             BuildViewPanel();
+            BuildSharkAlert();
         }
 
         void BuildDashboard()
@@ -93,6 +109,176 @@ namespace DeepSea
             rankingFooter = UIFactory.Label("Footer", board.transform, new Vector2(0.05f, 0.01f), new Vector2(0.95f, 0.09f), 22, TextAnchor.MiddleCenter, new Color(0.6f, 0.75f, 0.8f));
         }
 
+        /// <summary>
+        /// 巨大ザメ接近時の警告: 視界上部の警告パネル、視界の縁を染める赤い枠、操縦席の赤色灯。
+        /// 視界の中央はサメが見えるよう空けておく。
+        /// </summary>
+        void BuildSharkAlert()
+        {
+            if (shark == null) shark = FindAnyObjectByType<SharkAttack>();
+            if (shark == null) return;
+            Transform cockpit = messageAnchor.parent;
+
+            // 視界の縁の赤い枠 (周辺視野に入る位置)。外側は太くぼんやり、内側は細くくっきり
+            var edge = UIFactory.CreateWorldCanvas("SharkAlertEdge", cockpit, new Vector2(2000, 1250), 0.0008f);
+            edge.transform.localPosition = new Vector3(0f, 0.05f, 0.9f);
+            edgeCanvas = edge.gameObject;
+            edgeGroup = edgeCanvas.AddComponent<CanvasGroup>();
+            var glows = new List<Image>();
+            const float glowWidth = 110f, lineWidth = 6f;
+            glows.Add(UIFactory.Panel("Glow Top", edge.transform, new Vector2(0, 1), Vector2.one, Faded(Alarm, 0.35f), new Vector2(0, -glowWidth), Vector2.zero));
+            glows.Add(UIFactory.Panel("Glow Bottom", edge.transform, Vector2.zero, new Vector2(1, 0), Faded(Alarm, 0.35f), Vector2.zero, new Vector2(0, glowWidth)));
+            glows.Add(UIFactory.Panel("Glow Left", edge.transform, Vector2.zero, new Vector2(0, 1), Faded(Alarm, 0.35f), Vector2.zero, new Vector2(glowWidth, 0)));
+            glows.Add(UIFactory.Panel("Glow Right", edge.transform, new Vector2(1, 0), Vector2.one, Faded(Alarm, 0.35f), new Vector2(-glowWidth, 0), Vector2.zero));
+            glows.Add(UIFactory.Panel("Line Top", edge.transform, new Vector2(0, 1), Vector2.one, Alarm, new Vector2(0, -glowWidth), new Vector2(0, -glowWidth + lineWidth)));
+            glows.Add(UIFactory.Panel("Line Bottom", edge.transform, Vector2.zero, new Vector2(1, 0), Alarm, new Vector2(0, glowWidth - lineWidth), new Vector2(0, glowWidth)));
+            glows.Add(UIFactory.Panel("Line Left", edge.transform, Vector2.zero, new Vector2(0, 1), Alarm, new Vector2(glowWidth - lineWidth, 0), new Vector2(glowWidth, 0)));
+            glows.Add(UIFactory.Panel("Line Right", edge.transform, new Vector2(1, 0), Vector2.one, Alarm, new Vector2(-glowWidth, 0), new Vector2(-glowWidth + lineWidth, 0)));
+            edgeGlows = glows.ToArray();
+
+            // 警告パネル (視界上部)
+            Vector3 panelPos = new Vector3(0f, 0.34f, 0.92f);
+            var canvas = UIFactory.CreateWorldCanvas("SharkAlertPanel", cockpit, new Vector2(1000, 380), 0.0007f);
+            canvas.transform.localPosition = panelPos;
+            canvas.transform.localRotation = Quaternion.LookRotation(panelPos.normalized);
+            alertCanvas = canvas.gameObject;
+            alertGroup = alertCanvas.AddComponent<CanvasGroup>();
+            alertPanel = UIFactory.Rect("Panel", canvas.transform, Vector2.zero, Vector2.one);
+            Transform root = alertPanel;
+
+            alertBack = UIFactory.Panel("Back", root, Vector2.zero, Vector2.one, new Color(0.12f, 0f, 0f, 0.9f));
+            var bandStripes = new List<Image>();
+            bandStripes.AddRange(HazardBand(root, new Vector2(0f, 0.91f), Vector2.one));
+            bandStripes.AddRange(HazardBand(root, Vector2.zero, new Vector2(1f, 0.07f)));
+            stripes = bandStripes.ToArray();
+
+            alertTitle = UIFactory.Label("Title", root, new Vector2(0.02f, 0.62f), new Vector2(0.98f, 0.91f), 76, TextAnchor.MiddleCenter, Alarm);
+            alertTitle.fontStyle = FontStyle.Bold;
+            alertTitle.gameObject.AddComponent<Outline>().effectColor = new Color(0f, 0f, 0f, 0.9f);
+            alertSub = UIFactory.Label("Sub", root, new Vector2(0.02f, 0.53f), new Vector2(0.98f, 0.63f), 22, TextAnchor.MiddleCenter, new Color(1f, 0.55f, 0.5f));
+            alertDistance = UIFactory.Label("Distance", root, new Vector2(0.04f, 0.3f), new Vector2(0.55f, 0.53f), 46, TextAnchor.MiddleLeft, Color.white);
+            alertDistance.fontStyle = FontStyle.Bold;
+            alertSpeed = UIFactory.Label("Speed", root, new Vector2(0.55f, 0.3f), new Vector2(0.96f, 0.53f), 30, TextAnchor.MiddleRight, Color.white);
+            alertFill = UIFactory.Bar("Proximity", root, new Vector2(0.04f, 0.22f), new Vector2(0.96f, 0.29f), new Color(0f, 0f, 0f, 0.7f), Alarm, out alertFillImage);
+            alertHint = UIFactory.Label("Hint", root, new Vector2(0.02f, 0.08f), new Vector2(0.98f, 0.21f), 28, TextAnchor.MiddleCenter, new Color(1f, 0.9f, 0.4f));
+
+            // 操縦席を赤く照らす警告灯
+            alertLight = new GameObject("Alert Light").AddComponent<Light>();
+            alertLight.transform.SetParent(cockpit, false);
+            alertLight.transform.localPosition = new Vector3(0f, 0.6f, 0.3f);
+            alertLight.type = LightType.Point;
+            alertLight.color = Alarm;
+            alertLight.range = 3.5f;
+            alertLight.intensity = 0f;
+
+            alertCanvas.SetActive(false);
+            edgeCanvas.SetActive(false);
+            alertLight.enabled = false;
+        }
+
+        const float StripePitch = 52f;
+
+        /// <summary>斜めの縞模様 (警告色) の帯。</summary>
+        static Image[] HazardBand(Transform parent, Vector2 anchorMin, Vector2 anchorMax)
+        {
+            var band = UIFactory.Panel("Hazard", parent, anchorMin, anchorMax, new Color(0.05f, 0f, 0f, 1f));
+            band.gameObject.AddComponent<RectMask2D>();
+            var list = new Image[22];
+            for (int i = 0; i < list.Length; i++)
+            {
+                var stripe = UIFactory.Panel("Stripe", band.transform, new Vector2(0f, 0.5f), new Vector2(0f, 0.5f), Alarm);
+                stripe.rectTransform.sizeDelta = new Vector2(24f, 140f);
+                stripe.rectTransform.anchoredPosition = new Vector2(i * StripePitch, 0f);
+                stripe.rectTransform.localRotation = Quaternion.Euler(0f, 0f, -40f);
+                list[i] = stripe;
+            }
+            return list;
+        }
+
+        static Color Faded(Color c, float a) => new Color(c.r, c.g, c.b, a);
+
+        void UpdateSharkAlert()
+        {
+            if (alertCanvas == null) return;
+            float dt = Time.deltaTime;
+            var level = game.Playing ? shark.Alert : SharkAttack.AlertLevel.None;
+            bool active = level != SharkAttack.AlertLevel.None;
+            if (active && level != lastAlert)
+            {
+                if (level == SharkAttack.AlertLevel.Impact) shakeTime = 0.5f;
+                if (lastAlert == SharkAttack.AlertLevel.None) alertShow = 0f;
+                lastAlert = level;
+            }
+
+            // 消えていく間は最後の表示を残す
+            alertShow = Mathf.MoveTowards(alertShow, active ? 1f : 0f, dt * (active ? 5f : 1.2f));
+            if (!active && alertShow <= 0f) lastAlert = SharkAttack.AlertLevel.None;
+            bool visible = alertShow > 0f;
+            alertCanvas.SetActive(visible);
+            edgeCanvas.SetActive(visible);
+            alertLight.enabled = visible;
+            if (!visible) return;
+
+            // 近づくほど点滅が速くなる
+            float proximity = shark.Proximity;
+            bool leaving = lastAlert == SharkAttack.AlertLevel.Leaving;
+            float freq = lastAlert == SharkAttack.AlertLevel.Approaching ? Mathf.Lerp(1.2f, 4.5f, proximity)
+                       : lastAlert == SharkAttack.AlertLevel.Impact ? 7f : 0.8f;
+            pulsePhase += dt * freq;
+            float pulse = 0.5f + 0.5f * Mathf.Cos(pulsePhase * Mathf.PI * 2f);
+            bool blinkOn = Mathf.Repeat(pulsePhase, 1f) < 0.55f;
+            Color main = leaving ? Amber : Alarm;
+
+            // 縞模様を流す
+            float scroll = Mathf.Repeat(Time.time * 60f, StripePitch);
+            for (int i = 0; i < stripes.Length; i++)
+            {
+                stripes[i].color = main;
+                stripes[i].rectTransform.anchoredPosition = new Vector2((i % 22) * StripePitch - scroll, 0f);
+            }
+
+            switch (lastAlert)
+            {
+                case SharkAttack.AlertLevel.Approaching:
+                    alertTitle.text = "▲ 警告 ▲  巨大生物 急接近";
+                    alertTitle.color = blinkOn ? Alarm : Color.white;
+                    alertSub.text = "WARNING : LARGE BIOLOGIC CONTACT — 衝突コース";
+                    alertHint.text = proximity > 0.55f ? "左右に舵を切って回避せよ！" : "正面に巨大な反応。進路に注意";
+                    alertBack.color = Color.Lerp(new Color(0.1f, 0f, 0f, 0.9f), new Color(0.35f, 0f, 0f, 0.92f), pulse * proximity);
+                    break;
+                case SharkAttack.AlertLevel.Impact:
+                    alertTitle.text = "!! 船体損傷 !!";
+                    alertTitle.color = Color.white;
+                    alertSub.text = "HULL BREACH WARNING";
+                    alertHint.text = $"船体耐久 {game.Hull * 100f:0}%";
+                    alertBack.color = Color.Lerp(new Color(0.5f, 0f, 0f, 0.95f), new Color(0.9f, 0.15f, 0.1f, 0.95f), pulse);
+                    break;
+                case SharkAttack.AlertLevel.Leaving:
+                    alertTitle.text = shark.Dodged ? "回避成功" : "反応 離脱中…";
+                    alertTitle.color = Amber;
+                    alertSub.text = "CONTACT MOVING AWAY";
+                    alertHint.text = "引き続き警戒せよ";
+                    alertBack.color = new Color(0.1f, 0.04f, 0f, 0.88f);
+                    break;
+            }
+            alertDistance.text = $"距離 {shark.Distance:0.0}<size=28> m</size>";
+            alertSpeed.text = $"接近速度 {shark.Speed:0.0} m/s";
+            alertFillImage.color = main;
+            UIFactory.SetBar(alertFill, leaving ? 0f : proximity);
+
+            // 出現時は大きめから縮んで現れ、噛みつかれたら揺れる
+            alertGroup.alpha = alertShow;
+            alertPanel.localScale = Vector3.one * (1f + 0.2f * (1f - Mathf.SmoothStep(0f, 1f, alertShow)));
+            shakeTime = Mathf.Max(0f, shakeTime - dt);
+            alertPanel.anchoredPosition = shakeTime > 0f ? Random.insideUnitCircle * 14f * (shakeTime / 0.5f) : Vector2.zero;
+
+            edgeGroup.alpha = alertShow * (leaving ? 0.25f : Mathf.Lerp(0.25f, 1f, pulse));
+            foreach (var g in edgeGlows) g.color = Faded(main, g.color.a);
+
+            alertLight.color = main;
+            alertLight.intensity = alertShow * (lastAlert == SharkAttack.AlertLevel.Impact ? 3f : leaving ? 0.4f : 0.4f + 1.6f * pulse);
+        }
+
         void UpdateRanking()
         {
             var keeper = game.scores;
@@ -116,6 +302,7 @@ namespace DeepSea
             if (depthText == null) return;
             UpdateDashboard();
             UpdateViewPanel();
+            UpdateSharkAlert();
         }
 
         void UpdateDashboard()
