@@ -18,7 +18,7 @@ namespace DeepSea.EditorTools
     /// メニュー「Deep Sea」から VR 設定とゲームシーンの自動生成を行う。
     /// バッチモード: -executeMethod DeepSea.EditorTools.DeepSeaSetup.SetupAll
     /// </summary>
-    public static class DeepSeaSetup
+    public static partial class DeepSeaSetup
     {
         const string Root = "Assets/DeepSea";
         const string Pack = "Assets/Distant Lands/Thalassophobia - Low Poly Oceans";
@@ -177,9 +177,9 @@ namespace DeepSea.EditorTools
             GenerateScene(SharkTestScenePath, sharkTest: true);
         }
 
-        static void GenerateScene(string scenePath, bool sharkTest)
+        /// <summary>新しいシーンに海底ワールド (光・地形・環境・基地・発見物) を作る。</summary>
+        static UnityEngine.SceneManagement.Scene NewWorldScene(out Mats mats, out Light sun, out Transform homeBase)
         {
-
             EnsureFolder(Root + "/Scenes");
             EnsureFolder(Root + "/Materials");
             EnsureFolder(Root + "/Generated");
@@ -195,9 +195,9 @@ namespace DeepSea.EditorTools
             keepClear.Add((TemplePos, 42f));
 
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-            var mats = new Mats();
+            mats = new Mats();
 
-            var sun = CreateLighting();
+            sun = CreateLighting();
             terrain = CreateTerrain();
             CreateOceanDressing();
 
@@ -208,9 +208,14 @@ namespace DeepSea.EditorTools
             DecorateWalls(env);
 
             var targets = new GameObject("Discoveries").transform;
-            Transform homeBase = CreateHomeBase(mats);
+            homeBase = CreateHomeBase(mats);
             CreateDiscoveries(targets, mats);
+            return scene;
+        }
 
+        static void GenerateScene(string scenePath, bool sharkTest)
+        {
+            var scene = NewWorldScene(out Mats mats, out Light sun, out Transform homeBase);
             var sub = CreateSubmarine(mats, out Camera cam);
 
             var systems = new GameObject("GameSystems");
@@ -865,19 +870,7 @@ namespace DeepSea.EditorTools
 
             var root = new GameObject("Giant Shark");
             root.transform.position = game.sub.transform.position + new Vector3(0f, 0f, 80f);
-            var model = Place(prefab, root.transform, root.transform.position, 0f, GiantSharkLength, ground: false);
-            AlignForward(model, root.transform, "Bone012", "Bone021");
-
-            var animator = model.GetComponent<Animator>();
-            animator.applyRootMotion = false;
-            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
-            var urpMat = ConvertToUrpLit(AssetDatabase.LoadAssetAtPath<Material>(GiantSharkMaterial), "Giant Shark");
-            foreach (var smr in model.GetComponentsInChildren<SkinnedMeshRenderer>())
-            {
-                // 目の前まで迫るので、骨の動きで境界がずれてもカリングで消えないようにする
-                smr.updateWhenOffscreen = true;
-                if (urpMat != null) smr.sharedMaterial = urpMat;
-            }
+            var animator = CreateGiantSharkModel(prefab, root.transform);
 
             var glow = new GameObject("Glow").AddComponent<Light>();
             glow.transform.SetParent(root.transform, false);
@@ -895,6 +888,25 @@ namespace DeepSea.EditorTools
             attack.glow = glow;
             attack.bodyLength = GiantSharkLength;
             return attack;
+        }
+
+        /// <summary>巨大ザメのモデルを root の子に置き、頭を +Z に向けて URP 用マテリアルを割り当てる。</summary>
+        static Animator CreateGiantSharkModel(GameObject prefab, Transform root)
+        {
+            var model = Place(prefab, root, root.position, 0f, GiantSharkLength, ground: false);
+            AlignForward(model, root, "Bone012", "Bone021");
+
+            var animator = model.GetComponent<Animator>();
+            animator.applyRootMotion = false;
+            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            var urpMat = ConvertToUrpLit(AssetDatabase.LoadAssetAtPath<Material>(GiantSharkMaterial), "Giant Shark");
+            foreach (var smr in model.GetComponentsInChildren<SkinnedMeshRenderer>())
+            {
+                // 目の前まで迫るので、骨の動きで境界がずれてもカリングで消えないようにする
+                smr.updateWhenOffscreen = true;
+                if (urpMat != null) smr.sharedMaterial = urpMat;
+            }
+            return animator;
         }
 
         /// <summary>
