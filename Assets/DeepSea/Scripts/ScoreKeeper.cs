@@ -1,14 +1,14 @@
-using System.Text;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
 namespace DeepSea
 {
     /// <summary>
-    /// スコアの計算と記録。展示運営向けの操作もここで扱う。
+    /// スコア (スキャンした数) の記録。展示運営向けの操作もここで扱う。
     ///
     /// ・タイトル画面でキーボード入力 → プレイヤー名 (Backspace で削除、空欄なら「プレイヤーNo.N」)
     /// ・プレイ中に Esc → 探査終了 (その時点のスコアで記録)
+    /// ・ライド中に Tab 長押し → 早送り、PageDown / PageUp → 見どころへジャンプ (RideDirector)
     /// ・タイトル画面で Ctrl+Shift+R → ランキングをリセット (記録はバックアップを残す)
     /// </summary>
     public class ScoreKeeper : MonoBehaviour
@@ -16,17 +16,10 @@ namespace DeepSea
         public GameManager game;
         public int maxNameLength = 12;
 
-        [Header("得点")]
-        [Tooltip("発見物の基本点")] public int basePoints = 500;
-        [Tooltip("深度 1m あたりの加点 (深いほど高得点)")] public float pointsPerMeter = 5f;
-        public int clearBonus = 3000;
-        [Tooltip("この秒数より早くクリアした分だけタイムボーナス")] public float parTime = 900f;
-        public int timeBonusPerSecond = 5;
-        [Tooltip("クリア時の船体耐久 100% あたりのボーナス")] public int hullBonus = 1000;
-
         public ScoreBoard Board { get; private set; }
         public string PlayerName { get; private set; } = "";
-        public int Score { get; private set; }
+        /// <summary>点数 = スキャンした数 (発見物と生き物の合計)。</summary>
+        public int Score => game.DiscoveredCount + game.CreatureCount;
         public float MaxDepth { get; private set; }
         public ScoreRecord LastRecord { get; private set; }
         public int LastRank { get; private set; }
@@ -101,32 +94,11 @@ namespace DeepSea
         /// <summary>表示・記録に使う名前 (未入力ならプレイ番号)。</summary>
         public string DisplayName => string.IsNullOrWhiteSpace(PlayerName) ? $"プレイヤーNo.{Board.NextPlayNumber}" : PlayerName.Trim();
 
-        public int PointsFor(ScanTarget target)
-        {
-            float depth = Mathf.Max(0f, -target.Position.y);
-            return basePoints + Mathf.RoundToInt(depth * pointsPerMeter / 50f) * 50;
-        }
-
-        public int AddDiscovery(ScanTarget target)
-        {
-            int points = PointsFor(target);
-            Score += points;
-            return points;
-        }
-
-        /// <summary>ゲーム終了時に呼ぶ。ボーナスを加算して記録を保存する。</summary>
+        /// <summary>ゲーム終了時に呼ぶ。記録を保存する。</summary>
         public void Record(GameManager.State state, string result)
         {
-            var sb = new StringBuilder();
-            sb.Append($"発見ポイント  {Score:N0}");
-            if (state == GameManager.State.Won)
-            {
-                int time = Mathf.Max(0, Mathf.RoundToInt((parTime - game.ElapsedTime) * timeBonusPerSecond));
-                int hull = Mathf.RoundToInt(game.Hull * hullBonus);
-                Score += clearBonus + time + hull;
-                sb.Append($"\nクリアボーナス  {clearBonus:N0}　タイム  {time:N0}　船体  {hull:N0}");
-            }
-            LastBreakdown = sb.ToString();
+            LastBreakdown = $"発見物  {game.DiscoveredCount}";
+            if (game.TotalCreatures > 0) LastBreakdown += $"　生き物  {game.CreatureCount}";
 
             LastRecord = Board.Add(new ScoreRecord
             {

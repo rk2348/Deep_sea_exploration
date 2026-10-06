@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.XR;
+using UnityEngine.Rendering.Universal;
 using UnityEngine.XR;
 
 namespace DeepSea
@@ -20,11 +21,13 @@ namespace DeepSea
         public Transform rightHand;
         public SubInput input;
         public float mouseSensitivity = 0.12f;
+        [Tooltip("Quest 単体 (Android) でもポストプロセス (ブルームなど) を使う。重いので通常はオフ")] public bool mobilePostProcessing;
 
         public static bool IsVR { get; private set; }
 
-        TrackedPoseDriver headDriver, leftDriver, rightDriver, aimDriver;
-        Transform rightAim;
+        TrackedPoseDriver headDriver, leftDriver, rightDriver, aimDriver, leftAimDriver;
+        Transform rightAim, leftAim;
+        SubmarineController sub;
         bool recentered;
         float trackedTime;
         float yaw, pitch;
@@ -37,15 +40,19 @@ namespace DeepSea
             get
             {
                 if (!IsVR) return headCamera.transform;
-                return AimPoseAvailable ? rightAim : rightHand;
+                return PoseAvailable(aimDriver) ? rightAim : rightHand;
             }
         }
 
-        bool AimPoseAvailable => aimDriver != null && aimDriver.rotationInput.action != null
-                                 && aimDriver.rotationInput.action.controls.Count > 0;
+        static bool PoseAvailable(TrackedPoseDriver driver) => driver != null && driver.rotationInput.action != null
+                                                               && driver.rotationInput.action.controls.Count > 0;
 
         void Awake()
         {
+            // Quest 単体では全画面のポストプロセスが重く、フレームレートを保てないので切る
+            if (Application.isMobilePlatform && !mobilePostProcessing)
+                headCamera.GetUniversalAdditionalCameraData().renderPostProcessing = false;
+
             headDriver = AddDriver(headCamera.gameObject, "<XRHMD>/centerEyePosition", "<XRHMD>/centerEyeRotation");
             leftDriver = AddDriver(leftHand.gameObject,
                 "<XRController>{LeftHand}/devicePosition", "<XRController>{LeftHand}/deviceRotation");
@@ -57,6 +64,13 @@ namespace DeepSea
             rightAim.SetParent(cameraOffset, false);
             aimDriver = AddDriver(rightAim.gameObject,
                 "<XRController>{RightHand}/pointerPosition", "<XRController>{RightHand}/pointerRotation");
+
+            // 左コントローラーはライトの向きに使う
+            leftAim = new GameObject("LeftAim").transform;
+            leftAim.SetParent(cameraOffset, false);
+            leftAimDriver = AddDriver(leftAim.gameObject,
+                "<XRController>{LeftHand}/pointerPosition", "<XRController>{LeftHand}/pointerRotation");
+            sub = GetComponentInParent<SubmarineController>();
         }
 
         static TrackedPoseDriver AddDriver(GameObject go, string position, string rotation)
@@ -96,6 +110,7 @@ namespace DeepSea
             leftHand.gameObject.SetActive(vr);
             rightHand.gameObject.SetActive(vr);
             rightAim.gameObject.SetActive(vr);
+            leftAim.gameObject.SetActive(vr);
 
             if (vr)
             {
@@ -112,6 +127,7 @@ namespace DeepSea
                 headCamera.transform.localPosition = Vector3.zero;
                 headCamera.transform.localRotation = Quaternion.Euler(pitch, yaw, 0f);
                 headCamera.fieldOfView = 70f;
+                if (sub != null) sub.ResetLightAim();
             }
         }
 
@@ -133,6 +149,13 @@ namespace DeepSea
                     }
                 }
                 if (input.RecenterPressed) Recenter();
+
+                // 左コントローラーを向けた方向をライトで照らす (コントローラーが無ければ元の向きのまま)
+                if (sub != null)
+                {
+                    if (PoseAvailable(leftAimDriver)) sub.AimLights(leftAim.forward);
+                    else if (PoseAvailable(leftDriver)) sub.AimLights(leftHand.forward);
+                }
             }
             else
             {

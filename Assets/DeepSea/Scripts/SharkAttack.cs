@@ -4,12 +4,14 @@ namespace DeepSea
 {
     /// <summary>
     /// 巨大ザメの襲撃イベント。一定時間ごとに視線の先の暗がりから現れ、視点めがけて突進して噛みつき、
-    /// 船体にダメージを与えたあと艇の脇の下をくぐって去っていく。モデルは +Z が前向き。
+    /// 船体にダメージを与えたあと、目の前で身をひるがえして進行方向の先へ泳ぎ去る。モデルは +Z が前向き。
+    /// 操縦席は上半分がガラスのドームで、下は船体に隠れる。なるべく姿が見え続けるよう、目の高さより下へは潜らせない。
     /// 操縦で突進の軌道から外れれば噛みつきをかわせる。
+    /// アトラクションモードでは RideDirector が Summon (襲撃) と Flyby (目の前を横切るだけ) を呼んで出番を決める。
     /// </summary>
     public class SharkAttack : MonoBehaviour
     {
-        enum Phase { Waiting, Approach, Bite, Retreat }
+        enum Phase { Waiting, Approach, Bite, Retreat, Pass }
 
         /// <summary>HUD の警告表示に使う状態。</summary>
         public enum AlertLevel { None, Approaching, Impact, Leaving }
@@ -25,6 +27,8 @@ namespace DeepSea
         public float firstAttackDelay = 75f;
         public Vector2 attackInterval = new Vector2(150f, 240f);
         [Tooltip("これより浅い場所では襲ってこない")] public float minDepth = 25f;
+        /// <summary>自分からは襲わず、Summon で呼ばれたときだけ現れる (アトラクションモード)。</summary>
+        [System.NonSerialized] public bool scripted;
 
         [Header("突進")]
         public float spawnDistance = 65f;
@@ -70,6 +74,16 @@ namespace DeepSea
         Vector3 Mouth => transform.position + transform.forward * bodyLength * 0.5f;
         Vector3 Tail => transform.position - transform.forward * bodyLength * 0.5f;
         Vector3 HullCenter => hull != null ? hull.bounds.center : sub.transform.position;
+        /// <summary>突進のねらい。船体の中心は目より低く計器の陰になるので、目の高さまで上げる。</summary>
+        Vector3 AimPoint
+        {
+            get
+            {
+                Vector3 p = HullCenter;
+                p.y = Mathf.Max(p.y, viewer.position.y);
+                return p;
+            }
+        }
 
         void Awake()
         {
@@ -87,13 +101,14 @@ namespace DeepSea
             switch (phase)
             {
                 case Phase.Waiting:
-                    if (!game.Playing || game.AtBase || sub.Depth < minDepth) return;
+                    if (scripted || !game.Playing || game.AtBase || sub.Depth < minDepth) return;
                     timer -= dt;
                     if (timer <= 0f && !TryBeginAttack()) timer = 5f;
                     return;
                 case Phase.Approach: UpdateApproach(dt); break;
                 case Phase.Bite: UpdateBite(dt); break;
                 case Phase.Retreat: UpdateRetreat(dt); break;
+                case Phase.Pass: UpdatePass(dt); break;
             }
 
             if (phase != Phase.Waiting) KeepOutOfHull();
@@ -105,6 +120,59 @@ namespace DeepSea
         public void TriggerNow()
         {
             if (phase == Phase.Waiting) TryBeginAttack();
+        }
+
+        /// <summary>演出として今すぐ襲わせる。正面がふさがっていて出せなかったら false (少し進んでから呼び直す)。</summary>
+        public bool Summon() => phase == Phase.Waiting && TryBeginAttack();
+
+        /// <summary>
+        /// 襲わずに、進行方向の先を横切らせる (気配を見せる演出)。clearance は横切るときの艇からの距離 (m)。
+        /// ほかの動きの最中で出せなかったら false。
+        /// </summary>
+        public bool Flyby(float clearance = 13f)
+        {
+            if (phase != Phase.Waiting) return false;
+            const float sideDistance = 45f;
+            Vector3 ahead = Flat(sub.transform.forward);
+            Vector3 right = Vector3.Cross(Vector3.up, ahead);
+            float side = Random.value < 0.5f ? -1f : 1f;
+
+            // 横切るまでの間に艇も進むので、そのぶん先に出す
+            speed = chargeSpeed;
+            float lead = clearance + sub.Speed * sideDistance / speed;
+            Vector3 pos = ClampHeight(viewer.position + ahead * lead - right * side * sideDistance + Vector3.up);
+            retreatDir = right * side;
+            transform.SetPositionAndRotation(pos, Quaternion.LookRotation(retreatDir, Vector3.up));
+            Dodged = false;
+
+            SetVisible(true);
+            animator.speed = 1.2f;
+            animator.Play("fastswim", 0, 0f);
+            loopState = "fastswim";
+            game.sfx.PlaySharkRush();
+            Enter(Phase.Pass);
+            return true;
+        }
+
+        void UpdatePass(float dt)
+        {
+            transform.position = ClampHeight(transform.position + retreatDir * speed * dt);
+            if (phaseTime > 7f) Hide();
+        }
+
+        /// <summary>出番を打ち切って、今すぐ姿を消す (場面を飛ばすとき用)。</summary>
+        public void Dismiss()
+        {
+            if (phase == Phase.Waiting) return;
+            game.sfx.SetAlarm(false);
+            Hide();
+        }
+
+        void Hide()
+        {
+            SetVisible(false);
+            timer = Random.Range(attackInterval.x, attackInterval.y);
+            Enter(Phase.Waiting);
         }
 
         bool TryBeginAttack()
@@ -119,7 +187,7 @@ namespace DeepSea
                 dist = hit.distance + 3f - bodyLength * 0.6f;
             if (dist < chargeDistance) return false;
 
-            Vector3 pos = ClampHeight(eye + ahead * dist + Vector3.down * 1.5f);
+            Vector3 pos = ClampHeight(eye + ahead * dist);
             transform.SetPositionAndRotation(pos, Quaternion.LookRotation(eye - pos, Vector3.up));
             speed = cruiseSpeed;
             jawsOpen = false;
@@ -140,7 +208,7 @@ namespace DeepSea
         {
             if (!game.Playing) { BeginRetreat(); return; }
 
-            Vector3 target = HullCenter;
+            Vector3 target = AimPoint;
             Vector3 toTarget = target - Mouth;
             float dist = toTarget.magnitude;
 
@@ -197,9 +265,12 @@ namespace DeepSea
 
         void BeginRetreat()
         {
-            // 艇の左右どちらかの下へ潜り込むように離れていく
-            float side = Random.value < 0.5f ? -1f : 1f;
-            retreatDir = (Flat(viewer.right) * side + Vector3.down * 0.5f + Flat(transform.forward) * 0.3f).normalized;
+            // 船体の下へ潜ると見えなくなるので、目の高さのままガラスの前で身をひるがえし、進行方向の斜め前へ去っていく。
+            // 乗客が見ている側へ曲がる (正面を見ていたら左右どちらか)
+            Vector3 right = Flat(sub.transform.right);
+            float gaze = Vector3.Dot(Flat(viewer.forward), right);
+            float side = Mathf.Abs(gaze) > 0.2f ? Mathf.Sign(gaze) : Random.value < 0.5f ? -1f : 1f;
+            retreatDir = (Flat(sub.transform.forward) + right * side * 0.6f + Vector3.up * 0.05f).normalized;
             animator.speed = 1.2f;
             loopState = "fastswim";
             animator.CrossFadeInFixedTime(loopState, 0.3f);
@@ -214,11 +285,7 @@ namespace DeepSea
             transform.position = ClampHeight(transform.position + transform.forward * speed * dt);
 
             if (phaseTime > retreatTime || Vector3.Distance(transform.position, viewer.position) > spawnDistance + 10f)
-            {
-                SetVisible(false);
-                timer = Random.Range(attackInterval.x, attackInterval.y);
-                Enter(Phase.Waiting);
-            }
+                Hide();
         }
 
         /// <summary>サメの胴 (尾から口先までの線分) が船体に食い込んでいたら外へ押し出す。</summary>
@@ -228,8 +295,12 @@ namespace DeepSea
             Vector3 tail = Tail, axis = Mouth - tail;
             float t = Mathf.Clamp01(Vector3.Dot(center - tail, axis) / axis.sqrMagnitude);
             Vector3 away = tail + axis * t - center;
-            // 口先が噛みつく距離まで届くよう、押し出しはそれより少し内側までにとどめる
-            float minDist = Mathf.Min(hullRadius + bodyRadius, biteDistance - 0.5f);
+            // 口先が噛みつく距離まで届くよう、押し出しはそれより少し内側までにとどめる。
+            // 去るときは胴がガラスのすぐ前を通るので、めり込んで見えないよう胴の太さぶんまで離す
+            float full = hullRadius + bodyRadius;
+            float minDist = Mathf.Min(full, biteDistance - 0.5f);
+            if (phase == Phase.Retreat) minDist = Mathf.Lerp(minDist, full, phaseTime / 1.2f);
+            else if (phase == Phase.Pass) minDist = full;
             float d = away.magnitude;
             if (d >= minDist) return;
             if (d < 1e-3f) away = Vector3.down;

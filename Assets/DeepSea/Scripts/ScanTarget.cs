@@ -14,6 +14,7 @@ namespace DeepSea
         public float scanTime = 2.5f;
         [Tooltip("位置の基準。群れの中心など、動くものを追う場合に指定する")]
         public Transform center;
+        [Tooltip("泳いでいる生き物などのおまけ。発見数とは別に数える")] public bool bonus;
 
         public bool Discovered { get; private set; }
         public Vector3 Position => center != null ? center.position : transform.position;

@@ -98877,6 +98877,7 @@ MonoBehaviour:
   sfx: {fileID: 879073640}
   homeBase: {fileID: 1245636122}
   scores: {fileID: 1357958206}
+  attractionMode: 0
   baseRadius: 30
   resultReturnTime: 60
   skipIntro: 1

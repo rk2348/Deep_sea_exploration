@@ -6,6 +6,7 @@ namespace DeepSea
     /// <summary>
     /// ゲーム進行: 酸素・船体耐久・発見数の管理と、開始/クリア/ゲームオーバーの切り替え。
     /// 終了時に ScoreKeeper がスコアを記録する。
+    /// アトラクションモードでは RideDirector が艇を自動で運び、酸素切れや沈没では終わらない。
     /// </summary>
     public class GameManager : MonoBehaviour
     {
@@ -16,6 +17,8 @@ namespace DeepSea
         public SubAudio sfx;
         public Transform homeBase;
         public ScoreKeeper scores;
+        [Tooltip("決まったコースを自動で巡るライド形式にする。オフにすると自由に操縦する探査ゲームになる")] public bool attractionMode = true;
+        public RideDirector ride;
         public float baseRadius = 30f;
         [Tooltip("結果画面からタイトルへ自動で戻るまでの秒数 (展示用)")] public float resultReturnTime = 60f;
         [Tooltip("タイトルを飛ばしてすぐ探査を始める (テスト用)")] public bool skipIntro;
@@ -28,6 +31,7 @@ namespace DeepSea
         [Header("船体")]
         public float safeImpactSpeed = 1.5f;
         public float damagePerSpeed = 0.06f;
+        [Tooltip("アトラクションモードではこれより下がらない")] public float rideMinHull = 0.35f;
 
         public State Current { get; private set; } = State.Intro;
         public bool Playing => Current == State.Playing;
@@ -35,12 +39,17 @@ namespace DeepSea
         public float Hull { get; private set; } = 1f;
         public int DiscoveredCount { get; private set; }
         public int TotalTargets { get; private set; }
+        /// <summary>スキャンした生き物 (おまけ) の数。発見数とは別に数える。</summary>
+        public int CreatureCount { get; private set; }
+        public int TotalCreatures { get; private set; }
         public float ElapsedTime { get; private set; }
         public bool AtBase { get; private set; }
         public string Message { get; private set; } = "";
         public float MessageAge => Time.time - messageTime;
         public ScanTarget LastDiscovery { get; private set; }
         public string EndReason { get; private set; } = "";
+        /// <summary>ライドを最後まで乗り終えた (途中終了ではない)。</summary>
+        public bool RideCompleted { get; private set; }
         public float ResultCountdown => Mathf.Max(0f, resultReturnTime - (Time.unscaledTime - endTime));
 
         float messageTime = -100f;
@@ -56,11 +65,22 @@ namespace DeepSea
             if (scores == null) scores = GetComponent<ScoreKeeper>();
             if (scores == null) scores = gameObject.AddComponent<ScoreKeeper>();
             scores.game = this;
+
+            if (attractionMode)
+            {
+                if (ride == null) ride = GetComponent<RideDirector>();
+                if (ride == null) ride = gameObject.AddComponent<RideDirector>();
+                ride.game = this;
+            }
         }
 
         void Start()
         {
-            TotalTargets = ScanTarget.All.Count;
+            foreach (var t in ScanTarget.All)
+            {
+                if (t.bonus) TotalCreatures++;
+                else TotalTargets++;
+            }
             sub.Collided += OnCollided;
             sub.controlsEnabled = false;
             if (skipIntro) Begin();
@@ -94,6 +114,11 @@ namespace DeepSea
         void Begin()
         {
             Current = State.Playing;
+            if (attractionMode)
+            {
+                ride.Begin();
+                return;
+            }
             sub.controlsEnabled = true;
             ShowMessage("探査開始！ ソナーで反応を探そう");
         }
@@ -117,11 +142,14 @@ namespace DeepSea
                 Hull = Mathf.Min(1f, Hull + refillRate * 0.5f * dt);
                 if (wasLow && MessageAge > 3f) ShowMessage("海底基地: 酸素補給・船体修理中…");
             }
-            else
+            else if (!attractionMode)
             {
                 float depthFactor = Mathf.Lerp(1f, deepOxygenMultiplier, Mathf.Clamp01(sub.Depth / 300f));
                 Oxygen -= depthFactor / oxygenDuration * dt;
             }
+
+            // ライドでは乗客は操縦しないので、以下の注意・警告・ゲームオーバーは出さない
+            if (attractionMode) return;
 
             if (!lightHintShown && sub.Depth > 70f && !sub.LightsOn)
             {
@@ -163,7 +191,7 @@ namespace DeepSea
         public void SharkBite(float damage)
         {
             if (!Playing) return;
-            Hull = Mathf.Max(0f, Hull - damage);
+            Hull = Mathf.Max(attractionMode ? rideMinHull : 0f, Hull - damage);
             hullFailReason = "巨大ザメに船体を食い破られた…";
             sfx.PlaySharkBite();
             ShowMessage($"巨大ザメに噛みつかれた！ 船体耐久 {Hull * 100f:0}%");
@@ -173,13 +201,31 @@ namespace DeepSea
         {
             if (!Playing || target.Discovered) return;
             target.MarkDiscovered();
+            if (target.bonus)
+            {
+                CreatureCount++;
+                sfx.PlayDiscover();
+                ShowMessage($"スキャン成功！【{target.displayName}】\n{target.description}");
+                return;
+            }
             LastDiscovery = target;
             DiscoveredCount++;
-            int points = scores.AddDiscovery(target);
             sfx.PlayDiscover();
-            ShowMessage($"新発見！【{target.displayName}】 +{points}点\n{target.description}");
+            ShowMessage($"新発見！【{target.displayName}】\n{target.description}");
 
-            if (DiscoveredCount >= TotalTargets) Win();
+            if (DiscoveredCount < TotalTargets) return;
+            if (attractionMode) ShowMessage($"【{target.displayName}】\nすべての発見物を記録した！ あとは無事に帰るだけ");
+            else Win();
+        }
+
+        /// <summary>ライドが基地に帰り着いた。全部見つけていればクリア扱い。</summary>
+        public void CompleteRide()
+        {
+            if (!Playing) return;
+            RideCompleted = true;
+            bool all = DiscoveredCount >= TotalTargets;
+            End(all ? State.Won : State.Finished, all ? "クリア" : "帰還");
+            sfx.PlayDiscover();
         }
 
         void Win()

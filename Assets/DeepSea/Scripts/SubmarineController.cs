@@ -24,14 +24,22 @@ namespace DeepSea
         public float surfaceLimit = -1.5f;
         public float boundaryRadius = 370f;
 
+        [Header("ライト")]
+        [Tooltip("ライトを正面から振れる最大角度。大きくしすぎると船体の内側を照らしてしまう")] public float lightAimLimit = 60f;
+        public float lightAimResponse = 10f;
+
         [NonSerialized] public bool controlsEnabled;
 
         public event Action<float> Collided;
 
         Rigidbody body;
         float bobPhase;
+        float railSpeed;
+        Quaternion[] lightRest;
 
-        public float Speed => body.linearVelocity.magnitude;
+        /// <summary>コースに沿って自動で運ばれている (アトラクションモード)。</summary>
+        public bool OnRails { get; private set; }
+        public float Speed => OnRails ? railSpeed : body.linearVelocity.magnitude;
         public float Heading => transform.eulerAngles.y;
         public float Depth => Mathf.Max(0f, -transform.position.y);
         public bool LightsOn => headlights.Length > 0 && headlights[0].enabled;
@@ -48,16 +56,63 @@ namespace DeepSea
             body.constraints = RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
             body.interpolation = RigidbodyInterpolation.Interpolate;
             body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+
+            lightRest = new Quaternion[headlights.Length];
+            for (int i = 0; i < headlights.Length; i++) lightRest[i] = headlights[i].transform.localRotation;
         }
 
-        public void ToggleLights()
+        /// <summary>ライトをワールド方向 direction へ向ける (正面から lightAimLimit 度まで)。毎フレーム呼ぶ。</summary>
+        public void AimLights(Vector3 direction)
         {
-            bool on = !LightsOn;
+            Vector3 local = transform.InverseTransformDirection(direction);
+            local = Vector3.RotateTowards(Vector3.forward, local, lightAimLimit * Mathf.Deg2Rad, 0f);
+            Quaternion aim = Quaternion.LookRotation(local);
+            // 手の細かな震えで光が揺れないよう、なめらかに追従させる
+            float t = 1f - Mathf.Exp(-lightAimResponse * Time.deltaTime);
+            for (int i = 0; i < headlights.Length; i++)
+            {
+                // 左右のライトの開きは残す
+                Quaternion target = aim * Quaternion.Euler(0f, lightRest[i].eulerAngles.y, 0f);
+                Transform l = headlights[i].transform;
+                l.localRotation = Quaternion.Slerp(l.localRotation, target, t);
+            }
+        }
+
+        /// <summary>ライトを元の向き (正面やや下) に戻す。</summary>
+        public void ResetLightAim()
+        {
+            for (int i = 0; i < headlights.Length; i++) headlights[i].transform.localRotation = lightRest[i];
+        }
+
+        public void ToggleLights() => SetLights(!LightsOn);
+
+        public void SetLights(bool on)
+        {
             foreach (var l in headlights) l.enabled = on;
+        }
+
+        /// <summary>操縦を切り離し、以後は MoveOnRails で運ぶ。地形に押されないよう物理演算からも外す。</summary>
+        public void EnterRails()
+        {
+            OnRails = true;
+            body.linearVelocity = Vector3.zero;
+            body.angularVelocity = Vector3.zero;
+            body.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
+            body.isKinematic = true;
+        }
+
+        /// <summary>FixedUpdate から呼ぶ。speed は計器とエンジン音に使う。</summary>
+        public void MoveOnRails(Vector3 position, Quaternion rotation, float speed)
+        {
+            railSpeed = speed;
+            ThrottleAmount = Mathf.Clamp01(speed / 8f);
+            body.MovePosition(position);
+            body.MoveRotation(rotation);
         }
 
         void FixedUpdate()
         {
+            if (OnRails) return;
             float dt = Time.fixedDeltaTime;
             Vector2 move = controlsEnabled ? input.Move : Vector2.zero;
             Vector2 turnLift = controlsEnabled ? input.TurnLift : Vector2.zero;

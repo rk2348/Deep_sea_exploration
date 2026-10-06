@@ -28,6 +28,8 @@ namespace DeepSea.EditorTools
         const string GiantSharkPrefab = "Assets/Animal pack deluxe/Prefabs/Great_white_shark_prefab.prefab";
         const string GiantSharkMaterial = "Assets/Animal pack deluxe/Materials/great_white_shark_mat.mat";
         const float GiantSharkLength = 16f;
+        const string QuestApkPath = "Builds/Quest/DeepSea.apk";
+        const string QuestPackageName = "com.DefaultCompany.DeepSeaExploration";
 
         // 地形: 800m 四方、y = -330 〜 -10
         const float TerrainSize = 800f;
@@ -116,6 +118,21 @@ namespace DeepSea.EditorTools
             PlayerSettings.Android.targetArchitectures = AndroidArchitecture.ARM64;
             if (PlayerSettings.Android.minSdkVersion < AndroidSdkVersions.AndroidApiLevel32)
                 PlayerSettings.Android.minSdkVersion = AndroidSdkVersions.AndroidApiLevel32;
+            // テンプレートのままのパッケージ名だと、他のテンプレート製アプリと衝突して上書きインストールされる
+            if (PlayerSettings.GetApplicationIdentifier(NamedBuildTarget.Android).Contains("com.unity.template"))
+                PlayerSettings.SetApplicationIdentifier(NamedBuildTarget.Android, QuestPackageName);
+
+            // Quest で使われる品質レベルの URP 設定
+            var mobileAssets = new List<RenderPipelineAsset>();
+            QualitySettings.GetAllRenderPipelineAssetsForPlatform("Android", ref mobileAssets);
+            foreach (var asset in mobileAssets)
+            {
+                if (!(asset is UniversalRenderPipelineAsset mobile)) continue;
+                mobile.renderScale = 1f;                 // 縮小するとレンズ越しにぼやけて文字が読みにくい
+                mobile.supportsHDR = false;              // 中間バッファを使わず直接描画する (ポストプロセスは VRRig が切る)
+                mobile.supportsCameraDepthTexture = true; // 光の筋などのソフトパーティクルが参照する
+                EditorUtility.SetDirty(mobile);
+            }
 
             // VR ではアンチエイリアスが重要
             if (GraphicsSettings.defaultRenderPipeline is UniversalRenderPipelineAsset urp)
@@ -134,6 +151,30 @@ namespace DeepSea.EditorTools
 
             AssetDatabase.SaveAssets();
             Debug.Log("[DeepSea] VR (OpenXR) configuration done.");
+        }
+
+        /// <summary>
+        /// Meta Quest 単体で動く APK を作る。出力先: Builds/Quest/DeepSea.apk
+        /// バッチモード: -buildTarget Android -executeMethod DeepSea.EditorTools.DeepSeaSetup.BuildQuest
+        /// </summary>
+        [MenuItem("Deep Sea/4. Quest 用 APK をビルド", priority = 23)]
+        public static void BuildQuest()
+        {
+            ConfigureXR();
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(QuestApkPath));
+            EditorUserBuildSettings.buildAppBundle = false;
+            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+            {
+                scenes = new[] { ScenePath },
+                locationPathName = QuestApkPath,
+                targetGroup = BuildTargetGroup.Android,
+                target = BuildTarget.Android,
+            });
+            bool ok = report.summary.result == UnityEditor.Build.Reporting.BuildResult.Succeeded;
+            if (ok) Debug.Log($"[DeepSea] Quest ビルド完了: {QuestApkPath} ({report.summary.totalSize / (1024 * 1024)} MB)");
+            else Debug.LogError($"[DeepSea] Quest ビルド失敗: {report.summary.result} (エラー {report.summary.totalErrors} 件)");
+            if (Application.isBatchMode) EditorApplication.Exit(ok ? 0 : 1);
+            else if (ok) EditorUtility.RevealInFinder(QuestApkPath);
         }
 
         [MenuItem("Deep Sea/スコアの保存フォルダを開く", priority = 40)]
@@ -210,6 +251,7 @@ namespace DeepSea.EditorTools
             var targets = new GameObject("Discoveries").transform;
             Transform homeBase = CreateHomeBase(mats);
             CreateDiscoveries(targets, mats);
+            CreateSeaLife(targets, mats);
 
             var sub = CreateSubmarine(mats, out Camera cam);
 
@@ -221,6 +263,14 @@ namespace DeepSea.EditorTools
             game.homeBase = homeBase;
             game.scores = systems.AddComponent<ScoreKeeper>();
             game.scores.game = game;
+            // アトラクションモード: 決まったコースを自動で巡る。テストシーンは自由に操縦して確かめたいのでオフ
+            game.attractionMode = !sharkTest;
+            if (game.attractionMode)
+            {
+                game.ride = systems.AddComponent<RideDirector>();
+                game.ride.game = game;
+                game.ride.music = systems.AddComponent<RideMusic>();
+            }
             var depthEnv = systems.AddComponent<DepthEnvironment>();
             depthEnv.viewer = cam.transform;
             depthEnv.viewCamera = cam;
@@ -230,6 +280,7 @@ namespace DeepSea.EditorTools
             sub.GetComponent<Sonar>().game = game;
             sub.GetComponent<CockpitHUD>().game = game;
             var shark = CreateGiantShark(game, cam.transform);
+            if (game.ride != null) game.ride.shark = shark;
 
             if (sharkTest)
             {
@@ -820,7 +871,7 @@ namespace DeepSea.EditorTools
             return root;
         }
 
-        static void CreateJellyfish(Transform parent, Vector3 pos, Mats mats, Material mat, bool withLight)
+        static GameObject CreateJellyfish(Transform parent, Vector3 pos, Mats mats, Material mat, bool withLight)
         {
             var root = new GameObject("Jellyfish");
             root.transform.SetParent(parent, false);
@@ -851,6 +902,121 @@ namespace DeepSea.EditorTools
                 l.intensity = 2.5f;
                 jelly.glow = l;
             }
+            return root;
+        }
+
+        /// <summary>
+        /// コース沿いを泳ぐ生き物たち。スキャンすると点数になる。発見数とは別に数える。
+        /// 乗客の目の高さに、コースの左右へ振り分けて置く。深さによって出てくる生き物が変わる。
+        /// </summary>
+        static void CreateSeaLife(Transform parent, Mats mats)
+        {
+            var root = Group(parent, "Sea Life");
+            var fish = LoadFolder("Animals/Tropical Fish");
+            var school = LoadPrefab("Animals/Fish School");
+            var sharks = LoadMany("Animals/Hammerhead Shark", "Animals/Great White Shark");
+            if (fish.Length == 0) return;
+
+            Physics.SyncTransforms();
+            var course = RideDirector.Course;
+            int side = 1;
+            float d = 30f; // 出発直後はあいさつの間なので少し空ける
+            for (int i = 0; i + 1 < course.Length; i++)
+            {
+                var (a, b) = (course[i], course[i + 1]);
+                float length = Vector2.Distance(a.xz, b.xz);
+                Vector2 along = (b.xz - a.xz) / length;
+                Vector2 across = new Vector2(along.y, -along.x);
+                for (; d < length; side = -side)
+                {
+                    float u = d / length;
+                    // 速く通り過ぎる区間はスキャンしにくいので、まばらにする
+                    d += Mathf.Lerp(24f, 60f, Mathf.InverseLerp(4f, 12f, Mathf.Lerp(a.speed, b.speed, u))) * Range(0.8f, 1.2f);
+
+                    Vector2 trackXZ = Vector2.Lerp(a.xz, b.xz, u);
+                    float trackY = Ground(trackXZ.x, trackXZ.y) + Mathf.Lerp(a.height, b.height, u);
+                    float orbit = Range(4f, 9f);
+                    Vector2 xz = trackXZ + across * side * (orbit + Range(5f, 14f));
+                    float y = Mathf.Min(Mathf.Max(trackY + Range(-3f, 4f), Ground(xz.x, xz.y) + 4f), -5f);
+                    var pos = new Vector3(xz.x, y, xz.y);
+                    // 岩や建物の中に埋もれる場所は避ける
+                    if (Physics.CheckSphere(pos, 3f, ~0, QueryTriggerInteraction.Ignore)) continue;
+
+                    float depth = -y;
+                    float roll = Range(0f, 1f);
+                    var prefab = fish[rng.Next(fish.Length)];
+                    if (depth < 75f)
+                    {
+                        if (roll < 0.6f) AddCreature(CreateFish(root, prefab, pos, Range(0.9f, 1.5f), orbit), "熱帯魚", "サンゴ礁をすみかにする、あざやかな色の魚。", 1.5f);
+                        else if (roll < 0.85f) CreateSchool(root, school, fish, pos, "小魚の群れ", "小さな魚たちが、ひとつの生き物のようにまとまって泳ぐ。");
+                        else AddCreature(CreateFish(root, prefab, pos, Range(2.2f, 3f), orbit), "大きな熱帯魚", "サンゴ礁の主。体長は 2m を超える。", 2.5f);
+                    }
+                    else if (depth < 170f)
+                    {
+                        if (roll < 0.4f) AddCreature(CreateFish(root, prefab, pos, Range(1.2f, 2f), orbit), "回遊魚", "薄暗い海を、えさを求めて泳ぎ回る魚。", 2f);
+                        else if (roll < 0.6f) CreateSchool(root, school, fish, pos, "回遊魚の群れ", "うす暗い海を、群れで移動していく魚たち。");
+                        else if (roll < 0.8f && sharks.Length > 0) AddCreature(CreateSwimmer(root, sharks[rng.Next(sharks.Length)], pos, 2.4f, orbit + 3f, 2.6f), "子どものサメ", "まだ体長 2m ほどの若いサメ。好奇心が強い。", 2.5f);
+                        else AddCreature(CreateJellyfish(root, pos, mats, mats.jellyPink, false), "クラゲ", "海流にのって、ふわふわと漂っている。", 2f);
+                    }
+                    else
+                    {
+                        if (roll < 0.5f)
+                        {
+                            // 暗闇でも見つけられるよう、体のそばに小さな明かりをともす
+                            var go = CreateFish(root, prefab, pos, Range(1.2f, 2f), orbit);
+                            var l = new GameObject("Glow").AddComponent<Light>();
+                            l.transform.SetParent(go.transform, false);
+                            l.type = LightType.Point;
+                            l.color = Color.HSVToRGB(Range(0.4f, 0.6f), 0.7f, 1f);
+                            l.range = 6f;
+                            l.intensity = 2.5f;
+                            AddCreature(go, "深海魚", "光のとどかない海で、自分の光をたよりに暮らす魚。", 2f);
+                        }
+                        else if (roll < 0.8f || sharks.Length == 0) AddCreature(CreateJellyfish(root, pos, mats, mats.jellyBlue, true), "発光クラゲ", "暗闇の中で、青白い光を放ちながら漂う。", 2f);
+                        else AddCreature(CreateSwimmer(root, sharks[rng.Next(sharks.Length)], pos, 2.4f, orbit + 3f, 2.6f), "深海の子ザメ", "深い海までもぐってきた若いサメ。", 2.5f);
+                    }
+                }
+                d -= length;
+            }
+        }
+
+        static float Range(float min, float max) => Mathf.Lerp(min, max, (float)rng.NextDouble());
+
+        /// <summary>1 匹で泳ぐ魚。群れ用の制御は使わず、Swimmer で小さく周回させる。</summary>
+        static GameObject CreateFish(Transform parent, GameObject prefab, Vector3 center, float length, float orbit)
+        {
+            var go = CreateSwimmer(parent, prefab, center, length, orbit, Range(1.5f, 2.8f));
+            foreach (var f in go.GetComponentsInChildren<DistantLands.Fish>()) f.enabled = false;
+            var s = go.GetComponent<Swimmer>();
+            s.verticalAmplitude = 1f;
+            s.ellipse = Range(0.5f, 1f);
+            s.clockwise = rng.Next(2) == 0;
+            return go;
+        }
+
+        static void CreateSchool(Transform parent, GameObject school, GameObject[] fish, Vector3 pos, string name, string description)
+        {
+            if (school == null) return;
+            var go = (GameObject)PrefabUtility.InstantiatePrefab(school, parent);
+            go.transform.position = pos;
+            var flock = go.GetComponent<DistantLands.GlobalFlock>();
+            if (flock != null)
+            {
+                flock.fishPrefabs = Enumerable.Range(0, 3).Select(_ => fish[rng.Next(fish.Length)]).ToArray();
+                flock.numFish = 7;
+                flock.wanderSize = 4f;
+            }
+            var t = AddCreature(go, name, description, 4f);
+            var center = go.transform.Find("Target");
+            if (center != null) t.center = center;
+        }
+
+        static ScanTarget AddCreature(GameObject go, string name, string description, float radius)
+        {
+            var t = AddTarget(go, name, description, radius);
+            t.bonus = true;
+            t.scanTime = 1.2f;
+            return t;
         }
 
         /// <summary>正面から襲ってくる巨大ザメ (普段は非表示で、SharkAttack が出現させる)。</summary>

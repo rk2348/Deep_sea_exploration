@@ -73,7 +73,8 @@ namespace DeepSea
             float nearestDist = float.MaxValue;
             foreach (var t in ScanTarget.All)
             {
-                if (t.Discovered) continue;
+                // 泳いでいる生き物 (おまけ) まで出すとマーカーだらけになるので、発見物だけを探す
+                if (t.Discovered || t.bonus) continue;
                 float d = Vector3.Distance(t.Position, viewer.position);
                 if (d < nearestDist)
                 {

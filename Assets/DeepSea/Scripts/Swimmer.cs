@@ -30,6 +30,16 @@ namespace DeepSea
                                         Mathf.Sin(a) * radius * ellipse);
         }
 
+        /// <summary>seconds 秒後に、周回の中で point にいちばん近いところへ来るよう位置を合わせる (演出用)。</summary>
+        public void ArriveNear(Vector3 point, float seconds)
+        {
+            Vector3 to = point - center;
+            float nearest = Mathf.Atan2(to.z / Mathf.Max(ellipse, 0.01f), to.x);
+            float dir = clockwise ? -1f : 1f;
+            angle = nearest - dir * speed / radius * seconds;
+            transform.position = PositionAt(angle, Time.time);
+        }
+
         void Update()
         {
             float dir = clockwise ? -1f : 1f;

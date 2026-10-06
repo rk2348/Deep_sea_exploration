@@ -44,11 +44,16 @@ namespace DeepSea
         float alertShow, pulsePhase, shakeTime;
         SharkAttack.AlertLevel lastAlert;
 
+        // ナビゲーターの案内 (アトラクションモード)
+        CanvasGroup captionGroup;
+        Text captionText;
+
         void Start()
         {
             BuildDashboard();
             BuildViewPanel();
             BuildSharkAlert();
+            BuildCaption();
         }
 
         void BuildDashboard()
@@ -176,6 +181,34 @@ namespace DeepSea
             alertLight.enabled = false;
         }
 
+        /// <summary>ナビゲーターの案内の字幕。景色をふさがないよう、視界の上のほうに出す。</summary>
+        void BuildCaption()
+        {
+            if (!game.attractionMode) return;
+            Vector3 pos = new Vector3(0f, 0.3f, 0.95f);
+            var canvas = UIFactory.CreateWorldCanvas("NarrationCaption", messageAnchor.parent, new Vector2(1250, 190), 0.0007f);
+            canvas.transform.localPosition = pos;
+            canvas.transform.localRotation = Quaternion.LookRotation(pos.normalized);
+            captionGroup = canvas.gameObject.AddComponent<CanvasGroup>();
+            captionGroup.alpha = 0f;
+
+            Transform root = canvas.transform;
+            UIFactory.Panel("Back", root, Vector2.zero, Vector2.one, new Color(0.01f, 0.05f, 0.08f, 0.6f));
+            UIFactory.Panel("Accent", root, Vector2.zero, new Vector2(0f, 1f), Cyan, Vector2.zero, new Vector2(6f, 0f));
+            UIFactory.Label("Name", root, new Vector2(0.03f, 0.7f), new Vector2(0.97f, 0.97f), 22, TextAnchor.MiddleLeft, Cyan).text = "ナビゲーター  マリン";
+            captionText = UIFactory.Label("Text", root, new Vector2(0.03f, 0.04f), new Vector2(0.97f, 0.72f), 32, TextAnchor.MiddleLeft, Color.white);
+            captionText.gameObject.AddComponent<Outline>().effectColor = new Color(0, 0, 0, 0.9f);
+        }
+
+        void UpdateCaption()
+        {
+            if (captionGroup == null) return;
+            // 巨大ザメの警告パネルと同じ場所なので、警告中はそちらを優先する
+            float alpha = game.Playing && alertShow <= 0f ? game.ride.CaptionAlpha : 0f;
+            captionGroup.alpha = alpha;
+            if (alpha > 0f) captionText.text = game.ride.Caption;
+        }
+
         const float StripePitch = 52f;
 
         /// <summary>斜めの縞模様 (警告色) の帯。</summary>
@@ -243,7 +276,8 @@ namespace DeepSea
                     alertTitle.text = "▲ 警告 ▲  巨大生物 急接近";
                     alertTitle.color = blinkOn ? Alarm : Color.white;
                     alertSub.text = "WARNING : LARGE BIOLOGIC CONTACT — 衝突コース";
-                    alertHint.text = proximity > 0.55f ? "左右に舵を切って回避せよ！" : "正面に巨大な反応。進路に注意";
+                    alertHint.text = proximity <= 0.55f ? "正面に巨大な反応。進路に注意"
+                                   : game.attractionMode ? "衝撃に備えよ！ しっかりつかまって！" : "左右に舵を切って回避せよ！";
                     alertBack.color = Color.Lerp(new Color(0.1f, 0f, 0f, 0.9f), new Color(0.35f, 0f, 0f, 0.92f), pulse * proximity);
                     break;
                 case SharkAttack.AlertLevel.Impact:
@@ -303,6 +337,7 @@ namespace DeepSea
             UpdateDashboard();
             UpdateViewPanel();
             UpdateSharkAlert();
+            UpdateCaption();
         }
 
         void UpdateDashboard()
@@ -314,13 +349,22 @@ namespace DeepSea
             bool lowO2 = game.Oxygen < 0.25f;
             bool lowHull = game.Hull < 0.25f;
             bool blink = Mathf.Repeat(Time.time, 0.8f) < 0.4f;
-            oxygenText.text = $"酸素  {game.Oxygen * 100f:0}%";
-            oxygenText.color = oxygenImage.color = lowO2 && blink ? Warn : Cyan;
-            UIFactory.SetBar(oxygenFill, game.Oxygen);
+            if (game.attractionMode)
+            {
+                // ライドでは酸素は減らないので、代わりにツアーの進み具合を出す
+                oxygenText.text = $"ツアー進行  {game.ride.Progress * 100f:0}%{(game.ride.FastForward ? "  ▶▶" : "")}";
+                UIFactory.SetBar(oxygenFill, game.ride.Progress);
+            }
+            else
+            {
+                oxygenText.text = $"酸素  {game.Oxygen * 100f:0}%";
+                oxygenText.color = oxygenImage.color = lowO2 && blink ? Warn : Cyan;
+                UIFactory.SetBar(oxygenFill, game.Oxygen);
+            }
             hullText.text = $"船体  {game.Hull * 100f:0}%";
             hullText.color = hullImage.color = lowHull && blink ? Warn : Cyan;
             UIFactory.SetBar(hullFill, game.Hull);
-            foundText.text = $"発見  {game.DiscoveredCount} / {game.TotalTargets}　<color=#ff9>{game.scores.Score:N0}点</color>";
+            foundText.text = $"発見  {game.DiscoveredCount} / {game.TotalTargets}{CreatureTally()}　<color=#ff9>{game.scores.Score:N0}点</color>";
 
             string status = $"ライト {(sub.LightsOn ? "ON" : "OFF")}";
             status += game.AtBase ? "   ◎ 基地エリア (補給中)" : "";
@@ -351,7 +395,9 @@ namespace DeepSea
                 }
                 else
                 {
-                    scanText.text = scanner.Scanning ? $"スキャン中… {scanner.Progress * 100f:0}%" : "未知の反応 — トリガー長押しでスキャン";
+                    scanText.text = scanner.Scanning ? $"スキャン中… {scanner.Progress * 100f:0}%"
+                                  : aimed.bonus ? $"生き物を発見 — トリガー長押しでスキャン"
+                                  : "未知の反応 — トリガー長押しでスキャン";
                     UIFactory.SetBar(scanFill, scanner.Progress);
                 }
             }
@@ -370,6 +416,11 @@ namespace DeepSea
                 case GameManager.State.Intro:
                     bool cursor = Mathf.Repeat(Time.unscaledTime, 1f) < 0.5f;
                     viewTitle.text = "深海探査艇 アビス";
+                    if (game.attractionMode)
+                    {
+                        viewBody.text = RideIntro(keeper, cursor);
+                        break;
+                    }
                     viewBody.text =
                         $"探査者: <color=#ff9>{(keeper.PlayerName.Length > 0 ? keeper.PlayerName : "")}</color>{(cursor ? "_" : " ")}" +
                         (keeper.PlayerName.Length == 0 ? $"<size=24><color=#8aa>  (未入力なら「{keeper.DisplayName}」)</color></size>" : "") +
@@ -381,7 +432,7 @@ namespace DeepSea
                         (VRRig.IsVR
                             ? "左スティック: 前後・左右移動　　右スティック: 旋回 / 上昇・下降\n" +
                               "右トリガー長押し: スキャン　　左トリガー: ソナー\n" +
-                              "A: ライト　　X: 視点リセット\n\n" +
+                              "A: ライト (左手を向けた方向を照らす)　　X: 視点リセット\n\n" +
                               "<color=#ff9>— 右トリガーでスタート —</color>"
                             : "WASD: 移動　　Q / E: 旋回　　Space / Ctrl: 上昇・下降\n" +
                               "左クリック長押し: スキャン　　右ドラッグ: 見回す\n" +
@@ -390,21 +441,47 @@ namespace DeepSea
                     break;
                 default:
                     viewTitle.text = game.Current == GameManager.State.Won ? "探査完了！"
-                                   : game.Current == GameManager.State.Lost ? "通信途絶" : "探査終了";
+                                   : game.Current == GameManager.State.Lost ? "通信途絶"
+                                   : game.RideCompleted ? "おかえりなさい！" : "探査終了";
                     var rec = keeper.LastRecord;
                     string headline = game.Current == GameManager.State.Won
                         ? $"すべての発見物 ({game.TotalTargets}) を記録した！"
-                        : game.Current == GameManager.State.Lost ? game.EndReason : "おつかれさまでした。";
+                        : game.Current == GameManager.State.Lost ? game.EndReason
+                        : game.RideCompleted ? "深海ツアーから無事に帰還しました。ご乗艇ありがとうございました！" : "おつかれさまでした。";
                     viewBody.text =
                         $"{headline}\n" +
                         $"探査者: {rec?.playerName}\n" +
                         $"<size=64><color=#ff9>{keeper.Score:N0} 点</color></size>　　<size=44>第 {keeper.LastRank} 位</size><size=26> / {keeper.Board.Count} 人中</size>\n" +
                         $"<size=26><color=#9bb>{keeper.LastBreakdown}</color></size>\n" +
-                        $"発見 {game.DiscoveredCount} / {game.TotalTargets}　　時間 {FormatTime(game.ElapsedTime)}　　最大深度 {keeper.MaxDepth:0} m\n\n" +
+                        $"発見 {game.DiscoveredCount} / {game.TotalTargets}{CreatureTally()}　　時間 {FormatTime(game.ElapsedTime)}　　最大深度 {keeper.MaxDepth:0} m\n\n" +
                         RestartHint() + $"<size=22><color=#8aa>  ({game.ResultCountdown:0} 秒後にタイトルへ戻ります)</color></size>";
                     break;
             }
         }
+
+        /// <summary>乗り場の案内 (アトラクションモードのタイトル画面)。</summary>
+        string RideIntro(ScoreKeeper keeper, bool cursor) =>
+            "<size=34><color=#7ff>〜 深海ライドツアー 〜</color></size>\n" +
+            $"探査者: <color=#ff9>{keeper.PlayerName}</color>{(cursor ? "_" : " ")}" +
+            (keeper.PlayerName.Length == 0 ? $"<size=24><color=#8aa>  (未入力なら「{keeper.DisplayName}」)</color></size>" : "") +
+            "\n<size=22><color=#8aa>係員の方: キーボードで名前を入力できます (Backspace で削除)</color></size>\n" +
+            (keeper.NoticeVisible ? $"<size=24><color=#f96>{keeper.OperatorNotice}</color></size>\n" : "\n") +
+            "本日はご乗艇ありがとうございます。\n" +
+            "艇は <color=#7ff>自動で</color> サンゴ礁から光の届かない深海の神殿までをめぐり、海底基地へ戻ります。\n" +
+            $"道中に眠る <color=#7ff>{game.TotalTargets} の発見物</color> を見つけて、スキャンで記録しよう。\n" +
+            (game.TotalCreatures > 0 ? "まわりを泳ぐ <color=#7ff>魚たち</color> もスキャンすると得点に！ スキャンした数が、そのまま点数です。\n\n" : "\n") +
+            (VRRig.IsVR
+                ? "まわりを見回す: 頭を動かす\n" +
+                  "右トリガー長押し: スキャン　　左トリガー: ソナー\n" +
+                  "A: ライト (左手を向けた方向を照らす)　　X: 視点リセット\n\n" +
+                  "<color=#ff9>— 右トリガーで出発 —</color>"
+                : "まわりを見回す: 右ドラッグ\n" +
+                  "左クリック長押し: スキャン\n" +
+                  "X: ソナー　　L: ライト\n\n" +
+                  "<color=#ff9>— クリック または Enter で出発 —</color>");
+
+        /// <summary>スキャンした生き物の数 (シーンに生き物がいなければ出さない)。</summary>
+        string CreatureTally() => game.TotalCreatures > 0 ? $"　生き物  {game.CreatureCount} / {game.TotalCreatures}" : "";
 
         static string RestartHint() =>
             VRRig.IsVR ? "<color=#ff9>— B ボタンで次の人へ —</color>" : "<color=#ff9>— Enter で次の人へ —</color>";
